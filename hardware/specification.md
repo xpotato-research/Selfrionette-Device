@@ -17,10 +17,13 @@ Firmwareはwire CH0–6を区別して取得し、v3出力では確認済みのr
 
 |変更 | 再確認・操作|
 |---|---|
-|取付・配線 | 全7chの向きと対応を再確認。組立版・host config revision・settings generationを更新し、次行へ。|
-|装置内設定の実変更 | 旧tareは失効。読戻し後、無荷重で再tare。個人profileを再検証し、使用姿勢で新しいsession neutralを取得する。|
+|取付・配線 | 全7chの向きと対応を再確認。組立版・host config revisionを更新し、新しい組立版を装置内設定に反映して次行へ。|
+|装置内設定の実変更 | 旧tareは失効。新しいsettings generationと設定内容を読み戻し、無荷重で再tare。個人profileを再検証し、使用姿勢で新しいsession neutralを取得する。|
 |操作者・姿勢・握り | 別profileで個人校正し、neutralを再取得する。|
-|再接続・reset・tare | neutralを再取得する。tareのみなら、互換性を確認して永続spanを再利用できる。|
+|再接続・reset | 新しい接続では旧tareとneutralは無効。対象と無荷重を確認して明示的にtareを行い、次行へ。|
+|tare成功後 | 個人profileの互換性を確認し、使用姿勢に戻ってから別の確認操作でsession neutralを再取得する。互換な永続spanは再利用できる。[入力手順](../docs/operations/normalized-input-consumer.md)|
+
+保存内容が同一（Unchanged）なら、書込みもsettings generationの更新もない。組立版を変更した場合は保存内容も変わる。
 
 ## 受入条件
 
