@@ -102,6 +102,13 @@ readyはApplied/Streamingでfreshな補正出力が存在する場合だけtrue�
 `ready: false`、`fatal: true`を持つ。consumerは即時に入力を失効させる。
 JSONが壊れている場合、要求IDを取り出せるとは限らない。
 
+同じ`tare`要求でも、無荷重tare処理のエラーと、tare成功後の保存profile再検証のエラーは
+`reason`で区別する。`tare_quality`なら無荷重時の安定性を確認し、保存profileの
+`OperatorMismatch`なら操作者・姿勢・握りを照合する。後者は無荷重tareの失敗を意味しない。
+使用姿勢のneutralで変動幅・ドリフトが上限を超えた場合は、**論理軸**（0始まり、wire CHとは別）、
+測定値と設定上限（count）を示す。異常の原因やN換算値を推定しない。
+`reason`は表示用で、文字列を解析して再開や自動tareを判断しない。
+
 ### Sample
 
 `event: "sample"`は一つの新規v3受信frameと、そのframeに対して共通processorが計算した出力を表す。

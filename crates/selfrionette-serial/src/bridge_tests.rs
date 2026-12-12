@@ -76,6 +76,8 @@ struct DeviceState {
     sequence: u32,
     tare_epoch: u32,
     tare_valid: bool,
+    reject_tare: bool,
+    next_axis0: Option<i32>,
     next_us: u64,
     values: [i32; 7],
     flags: [u8; 7],
@@ -92,6 +94,8 @@ impl DeviceState {
             sequence: 0,
             tare_epoch: 1,
             tare_valid: false,
+            reject_tare: false,
+            next_axis0: None,
             next_us: 0,
             values: [100; 7],
             flags: [1; 7],
@@ -141,6 +145,7 @@ impl LineTransport for Transport {
                 state.next_us = self.clock.elapsed() + 12_500;
                 format!("ok3,{request},stream,{session}")
             }
+            "tare3" if state.reject_tare => format!("error3,{request},tare_quality"),
             "tare3" => {
                 state.tare_epoch += 1;
                 state.tare_valid = true;
@@ -176,7 +181,11 @@ impl LineTransport for Transport {
             u8::from(state.tare_valid).to_string(),
         ];
         fields.extend([1000; 7].map(|value| value.to_string()));
-        fields.extend(state.values.map(|value| value.to_string()));
+        let mut values = state.values;
+        if let Some(value) = state.next_axis0.take() {
+            values[0] = value;
+        }
+        fields.extend(values.map(|value| value.to_string()));
         fields.extend(state.flags.map(|value| value.to_string()));
         Ok(fields.join(","))
     }
@@ -497,4 +506,109 @@ fn saved_profile_drives_explicit_neutral_then_each_80_hz_frame_without_replay() 
     );
     session.shutdown().unwrap();
     std::fs::remove_dir_all(profile.parent().unwrap().parent().unwrap()).unwrap();
+}
+
+enum Fault {
+    Tare,
+    Posture,
+    NeutralSpike,
+}
+
+fn preparation_failure(fault: Fault) -> BridgeFailure {
+    let profile = crate::app::tests::saved_profile_fixture();
+    let clock = Arc::new(Clock::new());
+    let device = Arc::new(Mutex::new(DeviceState::new()));
+    device.lock().unwrap().reject_tare = matches!(fault, Fault::Tare);
+    let mut open = |_port: &str| -> Result<Box<dyn LineTransport + Send>, String> {
+        Ok(Box::new(Transport {
+            state: device.clone(),
+            clock: clock.clone(),
+        }))
+    };
+    let mut session = BridgeSession::new(REVISION, clock.clone(), clock.origin);
+    let mut config = config(profile.clone());
+    if matches!(fault, Fault::Posture) {
+        config.posture = "different posture".into();
+    }
+    session
+        .handle(request(1, BridgeCommand::Configure { config }), &mut open)
+        .unwrap();
+    session
+        .handle(
+            request(2, BridgeCommand::Connect { confirmed: true }),
+            &mut open,
+        )
+        .unwrap();
+    let tare = session.handle(
+        request(3, BridgeCommand::Tare { confirmed: true }),
+        &mut open,
+    );
+    let reason = match fault {
+        Fault::Tare | Fault::Posture => {
+            assert_eq!(
+                device.lock().unwrap().tare_valid,
+                matches!(fault, Fault::Posture)
+            );
+            tare.unwrap_err()
+        }
+        Fault::NeutralSpike => {
+            assert_eq!(status(tare.unwrap()).phase, BridgePhase::AwaitingNeutral);
+            session
+                .handle(
+                    request(4, BridgeCommand::Neutral { confirmed: true }),
+                    &mut open,
+                )
+                .unwrap();
+            // One excursion in an otherwise stable fresh neutral window.
+            device.lock().unwrap().next_axis0 = Some(100 + 65536);
+            (0..100)
+                .find_map(|_| session.tick().err())
+                .expect("unstable neutral must fail")
+        }
+    };
+    let BridgeEvent::Error(err) = session.fail(reason) else {
+        panic!("expected failure")
+    };
+    assert!(err.fatal && !err.ready && !session.is_polling());
+    assert!(device.lock().unwrap().dropped.load(Ordering::SeqCst));
+    std::fs::remove_dir_all(profile.parent().unwrap().parent().unwrap()).unwrap();
+    err
+}
+
+#[test]
+fn rejected_tare_preserves_device_error() {
+    let e = preparation_failure(Fault::Tare);
+    assert_eq!(e.request_id, 3);
+    assert!(
+        e.reason.contains("device tare") && e.reason.contains("tare_quality"),
+        "{}",
+        e.reason
+    );
+}
+
+#[test]
+fn successful_tare_does_not_hide_profile_posture_mismatch() {
+    let e = preparation_failure(Fault::Posture);
+    assert_eq!(e.request_id, 3);
+    assert!(
+        e.reason.contains("saved profile")
+            && e.reason.contains("OperatorMismatch")
+            && e.reason.contains("posture")
+            && !e.reason.contains("different posture"),
+        "{}",
+        e.reason
+    );
+}
+
+#[test]
+fn isolated_neutral_excursion_reports_axis_range_and_limit() {
+    let e = preparation_failure(Fault::NeutralSpike);
+    assert_eq!(e.request_id, 4);
+    assert!(
+        e.reason.contains("neutral range on axis 0")
+            && e.reason.contains("65536")
+            && e.reason.contains("limit 1 count"),
+        "{}",
+        e.reason
+    );
 }

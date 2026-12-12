@@ -520,18 +520,23 @@ impl BridgeSession {
                 self.require_phase(&[BridgePhase::Connected, BridgePhase::AwaitingNeutral])?;
                 Self::confirmed(confirmed, "unloaded device tare")?;
                 // Establish the session before tare: a new stream challenge revokes tare.
-                self.execute(Command::StreamStart)?;
-                self.execute(Command::Tare { confirmed: true })?;
-                self.execute(Command::StreamStop)?;
+                self.execute(Command::StreamStart)
+                    .map_err(|e| format!("stream setup before device tare: {e}"))?;
+                self.execute(Command::Tare { confirmed: true })
+                    .map_err(|e| format!("device tare (unloaded): {e}"))?;
+                self.execute(Command::StreamStop)
+                    .map_err(|e| format!("stream stop after device tare: {e}"))?;
                 let config = self.config.as_ref().unwrap().clone();
                 self.execute(Command::SetOperator {
                     operator: config.operator,
                     posture: config.posture,
                     grip: config.grip,
-                })?;
+                })
+                .map_err(|e| format!("operator setup after device tare: {e}"))?;
                 self.execute(Command::LoadCalibration {
                     record_path: self.config.as_ref().unwrap().profile_name()?,
-                })?;
+                })
+                .map_err(|e| format!("saved profile validation after device tare: {e}"))?;
                 self.phase = BridgePhase::AwaitingNeutral;
             }
             BridgeCommand::Neutral { confirmed } => {

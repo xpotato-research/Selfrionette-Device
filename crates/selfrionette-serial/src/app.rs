@@ -406,6 +406,9 @@ impl fmt::Display for ServiceError {
             Self::Transport(e) => e.fmt(f),
             Self::Protocol(e) => write!(f, "v3 protocol error: {e}"),
             Self::Input(e) => write!(f, "calibration error: {e}"),
+            Self::Setup(SetupError::OperatorMismatch) => {
+                f.write_str("setup error: OperatorMismatch; check operator, posture and grip")
+            }
             Self::Setup(e) => write!(f, "setup error: {e}"),
             Self::Invalid(s) => f.write_str(s),
             Self::Persistence(s) => write!(f, "profile storage error: {s}"),
@@ -1673,6 +1676,7 @@ impl LiveService {
         }
         let window = active.window.clone();
         let samples = window.samples.clone();
+        let neutral_error;
         let committed: Result<(), &str> = match window.phase {
             CapturePhase::Neutral => {
                 self.global_neutral = Some(samples.clone());
@@ -1687,9 +1691,10 @@ impl LiveService {
                             self.session_neutral = Some(neutral);
                             Ok(())
                         }
-                        Err(_) => Err(
-                            "session neutral window exceeded the configured rest stability limits",
-                        ),
+                        Err(error) => {
+                            neutral_error = format!("session neutral: {error}");
+                            Err(neutral_error.as_str())
+                        }
                     }
                 } else {
                     Err("fit limits are unavailable for session-neutral validation")
@@ -3797,7 +3802,9 @@ fn stable_neutral(
             || max - min > limits.max_rest_range_counts[axis]
         {
             return Err(ServiceError::Invalid(format!(
-                "neutral range on axis {axis} exceeded configured max_rest_range_counts"
+                "neutral range on axis {axis}: {} counts (limit {} counts, max_rest_range_counts)",
+                max - min,
+                limits.max_rest_range_counts[axis]
             )));
         }
         let first = median(&values[..midpoint]);
@@ -3806,7 +3813,9 @@ fn stable_neutral(
             || (second - first).abs() > limits.max_drift_counts[axis]
         {
             return Err(ServiceError::Invalid(format!(
-                "neutral drift on axis {axis} exceeded configured max_drift_counts"
+                "neutral drift on axis {axis}: {} counts (limit {} counts, max_drift_counts)",
+                (second - first).abs(),
+                limits.max_drift_counts[axis]
             )));
         }
         *output = median(&values);
