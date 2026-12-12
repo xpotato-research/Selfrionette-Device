@@ -109,7 +109,9 @@ def validate_plan(p):
     previous = [0] * 7
     for phase in phases:
         require(
-            set(phase) == {"cue", "kind", "target", "ms"} and tag(phase["cue"]),
+            set(phase) - {"train"} == {"cue", "kind", "target", "ms"}
+            and tag(phase["cue"])
+            and type(phase.get("train", True)) is bool,
             "phase fields or cue",
         )
         require(
@@ -210,6 +212,18 @@ def check(row, h, last):
         and vector(x["oriented"], lambda a: type(a) is int and abs(a) <= 16777215),
         "ADC bounds",
     )
+    # Do not accept a polarity or tare discontinuity disguised as a weak press.
+    for i, (raw, orient) in enumerate(zip(x["raw"], x["oriented"])):
+        sign = -1 if d["negative_mask"] & (1 << i) else 1
+        zero = raw - sign * orient
+        require(
+            -8388608 <= zero <= 8388607
+            and (
+                last is None
+                or zero == last["wire"]["raw"][i] - sign * last["wire"]["oriented"][i]
+            ),
+            "raw/oriented polarity or tare inconsistency",
+        )
     if last is not None:
         l = last["wire"]
         dt = (x["timestamp_ms"] - l["timestamp_ms"]) % 2**32
@@ -361,7 +375,7 @@ def profile(run):
     require(p["split"] == "develop", "need development run")
     off, on = {}, {}
     for ph, section in zip(p["phases"], run["segments"]):
-        if ph["kind"] == "ramp":
+        if ph["kind"] == "ramp" or not ph.get("train", True):
             continue
         for ms, row in section:
             if ms < p["settle_ms"]:
@@ -585,7 +599,7 @@ def events(phases, method, budget):
     for phase in phases:
         t = list(map(direction, phase["label"]["target"]))
         if any(a and a != b for a, b in zip(t, prior)):
-            onsets.append(phase[method]["first_target_ms"])
+            onsets.append(phase[method]["stable_all_ms"])
         prior = t
 
     def worst(values):
@@ -611,6 +625,9 @@ def events(phases, method, budget):
         "rest_observed_ms": rest_ms,
         "rest_false_episodes": wrong,
         "rest_withheld_frames": sum(p[method]["abstain_frames"] for p in rests),
+        "any_hold_withheld_fraction": fraction(
+            [h["settled_abstain_frames"] > 0 for h in holds]
+        ),
         "holds": len(holds),
         "chords": len(chords),
         "partial": len(retained),
@@ -633,7 +650,14 @@ def report(run, development=None):
         require(
             all(
                 p[k] == development["plan"][k]
-                for k in ("context", "source", "contacts", "confirm_ms", "settle_ms")
+                for k in (
+                    "context",
+                    "source",
+                    "contacts",
+                    "confirm_ms",
+                    "settle_ms",
+                    "phases",
+                )
             )
             and p.get("budget") == development["plan"].get("budget")
             and p["mount"] != development["plan"]["mount"]

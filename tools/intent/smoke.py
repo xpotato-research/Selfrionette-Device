@@ -90,6 +90,15 @@ def run(path):
             "delay changed",
         )
         require(
+            answer["event_comparison"]["baseline"]["onsets_ms"] == [None, 0, 0]
+            and answer["event_comparison"]["candidate"]["onsets_ms"] == [None, 50, 50]
+            and answer["event_comparison"]["candidate"]["observed"]["max_onset_ms"]
+            is None
+            and answer["event_comparison"]["candidate"]["any_hold_withheld_fraction"]
+            == 0.2,
+            "a withheld or leaking axis was confused with stable onset",
+        )
+        require(
             all(
                 list(phases[i]["candidate"]["released_axis_stable_ms"].values()) == [0]
                 for i in (4, 6, 7)

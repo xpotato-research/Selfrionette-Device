@@ -90,8 +90,66 @@ def material(p, rows):
 
 
 class Assay(unittest.TestCase):
+    def test_onset_budget_requires_all_axes_and_no_late_loss(self):
+        p, r = fake()
+        a = report(material(p, r))
+        # A is correct immediately, but B leaks throughout the first ramp.
+        self.assertEqual(a["phases"][1]["baseline"]["first_target_ms"], 0)
+        self.assertIsNone(a["event_comparison"]["baseline"]["onsets_ms"][0])
+        self.assertIn("max_onset_ms", a["event_comparison"]["baseline"]["unresolved"])
+        # Both are then requested: a correct single frame followed by a dropout is insufficient.
+        for n in range(61, 80):
+            r[n + 1]["output"] = deepcopy(r[1]["output"])
+            r[n + 1]["estimated_axis_counts"] = [0.0] * 7
+        a = report(material(p, r))
+        self.assertEqual(a["phases"][3]["baseline"]["first_target_ms"], 0)
+        self.assertIsNone(a["event_comparison"]["baseline"]["onsets_ms"][1])
+
+    def test_same_schedule_with_explicit_training_holdouts(self):
+        dev = material(*fake("develop"))
+        test = material(*fake())
+        for key, value in (
+            ("kind", "ramp"),
+            ("ms", 1200),
+            ("cue", "別指示"),
+            ("target", [0.25] + [0] * 6),
+            ("train", False),
+        ):
+            other = deepcopy(dev)
+            other["plan"]["phases"][2][key] = value
+            with self.assertRaisesRegex(ValueError, "matched plan"):
+                report(test, other)
+        for data in (dev, test):
+            for phase in data["plan"]["phases"]:
+                if phase["kind"] == "partial" or phase["target"][1]:
+                    phase["train"] = False
+        a = report(test, dev)
+        self.assertEqual([x["axis"] for x in a["limits"]], [0])
+        self.assertGreater(
+            a["phases"][3]["candidate"]["withheld_by_reason"]["untrained"], 0
+        )
+        test["plan"]["phases"][1]["train"] = 1
+        with self.assertRaises(ValueError):
+            validate_plan(test["plan"])
+
+    def test_oriented_counts_must_share_one_signed_tare(self):
+        p, rows = fake()
+        rows[0]["device"]["negative_mask"] = 1
+        with self.assertRaisesRegex(ValueError, "raw/oriented"):
+            material(p, rows)
+        for r in rows[1:-1]:
+            r["wire"]["oriented"][0] *= -1
+        material(p, rows)
+        rows[110]["wire"]["oriented"][1] += 1
+        with self.assertRaisesRegex(ValueError, "raw/oriented"):
+            material(p, rows)
+
     def test_events_budget_is_planned_not_fitted_or_permission(self):
         p, rows = fake()
+        # This schedule is separable; see the leakage/latency counterexample above.
+        for row in rows[21:61]:
+            row["estimated_axis_counts"][1] = row["output"]["command"][1] = 0.0
+            row["output"]["active"][1] = False
         b = {
             "false_episodes_per_rest_minute": 0,
             "miss_fraction": 0,
