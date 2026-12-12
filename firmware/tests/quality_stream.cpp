@@ -404,7 +404,54 @@ void asynchronous_reply_reserve_contract() {
   CHECK(!g_output.busy());
 }
 
-int main() {
+// Conversions are simulated, but sample3 encoding, timestamps, freshness and
+// output buffering come from the unmodified Managed firmware loop.
+void diagnostic_fixture(bool tared, bool emit) {
+  reset_firmware();
+  start_stream();
+  g_tare_valid = tared;
+  g_tare_epoch = tared ? 1 : 0;
+  for (unsigned tick = 1; tick <= 16; ++tick) {
+    for (uint8_t ch = 0; ch < 7; ++ch) sensors[ch] = {true, 100L + ch};
+    if (tick >= 3 && tick <= 12) sensors[0].raw += 7;
+    if (tick == 4) sensors[1].raw -= 8388608L;
+    if (tick == 6) sensors[2].raw += 65536L;
+    if (tick == 8) sensors[3].raw = -8388608L;
+    if (tick == 9) sensors[3].raw = 8388607L;
+    if (tick >= 9 && tick <= 14) sensors[4].ready = false;
+    if (tick == 1) sensors[5].ready = false;
+    if (tick == 15) g_v3_rejected_next = 1U << 5;
+    run_at(kQualityStreamPeriodMicros * tick);
+    g_output.drain();
+  }
+  const auto f = frames();
+  CHECK(f.size() == 16 && EEPROM.writes == 0);
+  CHECK(f[3].raw(1) == 101 - 8388608 && f[3].flags(1) == kFresh);
+  CHECK(f[5].raw(2) == 102 + 65536 && f[5].flags(2) == kFresh);
+  CHECK(f[7].flags(3) == (kFresh | kSaturated));
+  CHECK(f[8].flags(3) == (kFresh | kSaturated));
+  CHECK(f[13].flags(4) == (kHeld | kTimeout));
+  CHECK(f[0].fields[12] == "?" && f[14].flags(5) == (kFresh | kRejected));
+  CHECK(f[15].fields[14] == (tared ? "100" : "?"));
+  if (emit) {
+    for (const auto& sample : f) {
+      for (size_t i = 0; i < sample.fields.size(); ++i)
+        printf("%s%s", i ? "," : "", sample.fields[i].c_str());
+      putchar('\n');
+    }
+  }
+}
+
+int main(int argc, char** argv) {
+  if (argc == 2) {
+    const std::string opt(argv[1]);
+    CHECK(opt == "--tared" || opt == "--untared");
+    diagnostic_fixture(opt == "--tared", true);
+    return 0;
+  }
+  CHECK(argc == 1);
+  diagnostic_fixture(true, false);
+  diagnostic_fixture(false, false);
   cadence_and_conversion_contract();
   long_stall_and_rollover_contract();
   bounded_backpressure_contract();

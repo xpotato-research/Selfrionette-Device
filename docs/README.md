@@ -1,7 +1,7 @@
 ---
 status: canonical
 owner: architecture
-last_verified: 2026-09-29
+last_verified: 2026-12-12
 canonical_for:
   - documentation source-of-truth map
 related:
@@ -53,6 +53,7 @@ related:
 | 品質付き入力の受信・速度・遅延・有界配信 | [quality-input-observability.md](contracts/quality-input-observability.md) |
 | 正規化入力のローカルprocess bridge | [host-input-bridge.md](contracts/host-input-bridge.md) |
 | Managerなしの正規化入力consumer | [normalized-input-consumer.md](operations/normalized-input-consumer.md) |
+| 無荷重の7ch記録、脱力・意図入力・隣接指の診断（制御には不使用） | [intent-assay.md](operations/intent-assay.md) |
 | identity-checked sample monitor | [sample-monitor.md](contracts/sample-monitor.md) |
 | Firmwareの三系統・配布版・本体版・Protocol | [firmware-identification.md](contracts/firmware-identification.md) |
 | 初回利用と研究室内共有 | [first-use-and-sharing.md](operations/first-use-and-sharing.md) |

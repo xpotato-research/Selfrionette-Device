@@ -7,6 +7,8 @@ mod field_test;
 mod input;
 mod legacy;
 mod monitor;
+mod quality_log;
+mod quality_replay;
 mod setup_binding;
 
 use selfrionette_core::{
@@ -17,8 +19,10 @@ use selfrionette_serial::{DeviceSession, SerialPortTransport, available_port_nam
 fn usage() -> &'static str {
     "usage:
   selfrionettectl calibrate-replay <recording.json>
+  selfrionettectl quality-replay < samples.txt
+  selfrionettectl quality-log --port PORT --id DEVICE --frames N --out NEW_ABSOLUTE_DIR --yes-open
   selfrionettectl setup-inspect <context.srnc> [profile-binding.srnb]
-  selfrionettectl input --port <port> --profile <absolute.srncal> --operator <name> --posture <text> --grip <text> --method diagonal|coupled --frames <1..1000000> --neutral-ready [--tare-confirmed]
+  selfrionettectl input --port <port> --profile <absolute.srncal> --operator <name> --posture <text> --grip <text> --method diagonal|coupled --frames <1..1000000> --neutral-ready [--tare-confirmed] [--intent-log]
   selfrionettectl bridge
   selfrionettectl field-test template|preview|capture [arguments]
   selfrionettectl list
@@ -56,6 +60,8 @@ fn run(args: Vec<String>) -> Result<(), CliError> {
 
     match command {
         "calibrate-replay" => calibration_replay::run(&args[1..]),
+        "quality-replay" => quality_replay::run(&args[1..]),
+        "quality-log" => quality_log::run(&args[1..]),
         "setup-inspect" => setup_binding::run(&args[1..]),
         "input" => input::run(&args[1..]),
         "bridge" => bridge::run(&args[1..]),

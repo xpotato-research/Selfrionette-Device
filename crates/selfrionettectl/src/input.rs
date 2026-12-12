@@ -24,15 +24,25 @@ struct Arguments {
     method: MethodDto,
     frames: usize,
     tare: bool,
+    intent_log: bool,
 }
 fn parse(args: &[String]) -> Result<Arguments, CliError> {
     let usage = |message: &str| CliError::Usage(message.into());
     let mut values = BTreeMap::new();
     let mut neutral = false;
     let mut tare = false;
+    let mut intent_log = false;
     let mut i = 0;
     while i < args.len() {
         let key = args[i].as_str();
+        if key == "--intent-log" {
+            if intent_log {
+                return Err(usage("duplicate --intent-log"));
+            }
+            intent_log = true;
+            i += 1;
+            continue;
+        }
         if key == "--neutral-ready" {
             if neutral {
                 return Err(usage("duplicate --neutral-ready"));
@@ -118,6 +128,9 @@ fn parse(args: &[String]) -> Result<Arguments, CliError> {
     if !(1..=1_000_000).contains(&frames) {
         return Err(usage("--frames must be 1..=1000000"));
     }
+    if intent_log && frames > 48_000 {
+        return Err(usage("intent logging is bounded to 48000 frames per run"));
+    }
     if !neutral {
         return Err(usage(
             "--neutral-ready explicitly confirms readiness for a new personal neutral; no capture was started",
@@ -132,7 +145,16 @@ fn parse(args: &[String]) -> Result<Arguments, CliError> {
         method,
         frames,
         tare,
+        intent_log,
     })
+}
+
+fn bench_line(row: serde_json::Value) -> Result<(), CliError> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{row}")
+        .and_then(|_| out.flush())
+        .map_err(|e| CliError::Failure(format!("intent evidence write failed: {e}")))
 }
 pub fn run(args: &[String]) -> Result<(), CliError> {
     let args = parse(args)?;
@@ -251,12 +273,13 @@ fn consume(
                 ));
             }
             let reply = execute(&mut service, Command::CaptureTick, root)?;
-            if reply
-                .view
-                .capture
-                .as_ref()
-                .is_some_and(|c| !c.active && c.complete)
-            {
+            if let Some(c) = reply.view.capture.filter(|c| !c.active && c.complete) {
+                if !c.completed {
+                    return Err(CliError::Failure(
+                        c.reason
+                            .unwrap_or_else(|| "personal neutral rejected".into()),
+                    ));
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -270,6 +293,23 @@ fn consume(
             root,
         )?;
         let mut emitted = 0;
+        if args.intent_log {
+            let (on, off, gap) = service
+                .intent_log_settings()
+                .ok_or_else(|| CliError::Failure("missing active signal settings".into()))?;
+            let setup = applied
+                .view
+                .setup
+                .as_ref()
+                .ok_or_else(|| CliError::Failure("missing active setup".into()))?;
+            let map = setup.channels.each_ref().map(|c| (c.wire, c.logical_axis));
+            bench_line(serde_json::json!({
+                "schema":"srn-intent/v1","kind":"start","origin":"recorded",
+                "hardware_acceptance":false,"device":applied.view.info,
+                "profile":applied.view.profile,"wire_to_axis":map,
+                "on_counts":on,"off_counts":off,"max_gap_ms":gap,"frames":args.frames
+            }))?;
+        }
         let mut sequence = applied.view.sample.map(|s| s.sequence);
         let mut last_output = Instant::now();
         while emitted < args.frames {
@@ -295,10 +335,20 @@ fn consume(
                     .output
                     .as_ref()
                     .filter(|_| event.ready && age_ms <= 250);
-                println!(
-                    "{}",
-                    serde_json::json!({"schema":1,"domain":"normalized_input","preprocessing_domain":"raw_adc","postprocessing_domain":"device_oriented_counts","source":{"device_id":info.device_id,"firmware":info.firmware_version,"source_sha":info.source_sha,"port":args.port},"sequence":sample.sequence,"device_ms":sample.timestamp_ms,"tare_epoch":sample.tare_epoch,"settings_generation":sample.generation,"quality_flags":sample.flags,"normalized":output.map(|o|o.normalized).unwrap_or(absent),"command":output.map(|o|o.command).unwrap_or(absent),"missing":output.is_none(),"span_exceeded":output.map(|o|o.span_exceeded),"unsupported_direction":output.map(|o|o.unsupported_direction),"host_clock":"consumer_process_elapsed_us","host_received_us":event.host_received_us,"host_emitted_us":service.host_elapsed_us(),"sample_age_ms":age_ms,"hardware_acceptance":false})
-                );
+                if args.intent_log {
+                    // Raw and firmware-oriented samples are in wire order. The
+                    // estimate and command use the service's logical ordering.
+                    bench_line(serde_json::json!({
+                        "kind":"sample","wire":sample,
+                        "host_received_us":event.host_received_us,"age_ms":age_ms,
+                        "output":output,"estimated_axis_counts":output.map(|v|v.estimated_axis_counts)
+                    }))?;
+                } else {
+                    println!(
+                        "{}",
+                        serde_json::json!({"schema":1,"domain":"normalized_input","preprocessing_domain":"raw_adc","postprocessing_domain":"device_oriented_counts","source":{"device_id":info.device_id,"firmware":info.firmware_version,"source_sha":info.source_sha,"port":args.port},"sequence":sample.sequence,"device_ms":sample.timestamp_ms,"tare_epoch":sample.tare_epoch,"settings_generation":sample.generation,"quality_flags":sample.flags,"normalized":output.map(|o|o.normalized).unwrap_or(absent),"command":output.map(|o|o.command).unwrap_or(absent),"missing":output.is_none(),"span_exceeded":output.map(|o|o.span_exceeded),"unsupported_direction":output.map(|o|o.unsupported_direction),"host_clock":"consumer_process_elapsed_us","host_received_us":event.host_received_us,"host_emitted_us":service.host_elapsed_us(),"sample_age_ms":age_ms,"hardware_acceptance":false})
+                    );
+                }
                 emitted += 1;
                 last_output = Instant::now();
                 if !event.ready || age_ms > 250 {
@@ -318,7 +368,11 @@ fn consume(
         Ok(())
     })();
     let cleanup = execute(&mut service, Command::Disconnect, root);
-    result.and(cleanup.map(|_| ()))
+    result.and(cleanup.map(|_| ()))?;
+    if args.intent_log {
+        bench_line(serde_json::json!({"kind":"end","frames":args.frames}))?;
+    }
+    Ok(())
 }
 
 fn pause_for_user_ready(
@@ -463,6 +517,17 @@ mod tests {
     fn explicit_port_profile_context_and_neutral_are_required_before_open() {
         let good = args();
         assert!(parse(&good).is_ok());
+        assert!(!parse(&good).unwrap().intent_log);
+        let mut opt = good.clone();
+        opt.push("--intent-log".into());
+        assert!(parse(&opt).unwrap().intent_log);
+        opt[13] = "48000".into();
+        assert!(parse(&opt).is_ok());
+        opt[13] = "48001".into();
+        assert!(parse(&opt).is_err());
+        opt[13] = "10".into();
+        opt.push("--intent-log".into());
+        assert!(parse(&opt).is_err());
         for key in [
             "--port",
             "--profile",

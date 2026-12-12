@@ -121,6 +121,20 @@ fit閾値とtrialごとのID・指示・強度・各区間sample数も出力し�
 方式の自動採用、プロファイルのinstall、GUIへの自動適用は行わない。
 live serviceのheld-outは学習記録とは別に取得したneutral/ramp/hold/releaseだけを読み、service内で所有する。保存・applyは同じmethodでの再計算済みheld-out検証に限る。positive single-axisは全軸、逆方向を測定した軸はnegative single-axis、さらにlower-effort single-axis、2軸以上の同時入力、全phaseのreleaseを要求し、明示`direction_tolerance`を超える逆向き/off-axis応答やrelease残留を拒否する。profile reload時も保存されたfitとheld-outを再計算し、成功しても新しいsession neutralと明示applyが必要である。
 
+## 脱力の検査と意図入力の保留
+
+検査版 `captured-intent-active-neutral-support-v3` では、装着後の SessionNeutral と
+独立評価の neutral の**全標本**に対し、範囲・ドリフトの検査に加え、選んだ方式の
+`InputProcessor::new_for_session` を通し、いずれかの軸が active になった窓を拒否する。
+一定のまま加わり続けた力の意図は、この検査だけでは分からない。確認した装着状態に
+対してのみ基準を固定し、動作中の自動再ゼロ化はしない。
+
+指示されていない軸でも、未測定方向の active（`command=null`）は休止（`0`）ではない。
+held-out の ramp / hold でも合格させない。旧 `captured-intent-direction-tolerance-coverage-v2`
+は証拠を読み取り、現行の全検査を再計算して通ったものだけを利用できる。保存済みの合否は引き継がない。
+[意図入力の診断](../operations/intent-assay.md)は追加の観測であり、profile の採否や
+通常の出力経路を置き換えない。
+
 ## 参照
 - [Rust f64::exp_m1](https://doc.rust-lang.org/std/primitive.f64.html#method.exp_m1)
 - [Serdeの未知field拒否](https://serde.rs/container-attrs.html)

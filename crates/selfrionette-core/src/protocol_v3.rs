@@ -290,6 +290,11 @@ fn parse_sample(fields: &[&str]) -> Result<Frame, ParseError> {
         if flags[channel] & FLAG_FRESH != 0 && flags[channel] & (FLAG_TIMEOUT | FLAG_HELD) != 0 {
             return Err(ParseError::InvalidFlags { channel });
         }
+        // Never admit a contradictory frame to calibration or control. Managed
+        // firmware marks both signed rails; correctly marked raw remains visible.
+        if matches!(raw[channel], Some(ADC_MIN | ADC_MAX)) && flags[channel] & FLAG_SATURATED == 0 {
+            return Err(ParseError::InvalidFlags { channel });
+        }
     }
     Ok(Frame::Sample(Sample {
         session,
@@ -454,6 +459,28 @@ mod tests {
             parse_line("sample3,1,1,0,0,1,1,1,2,3,4,5,6,7,11,12,13,14,15,16,17,3,1,1,1,1,1,1"),
             Err(ParseError::InvalidFlags { channel: 0 })
         ));
+    }
+
+    #[test]
+    fn rejects_false_fresh_adc_rails_but_preserves_marked_faults() {
+        for raw in [ADC_MIN, ADC_MAX] {
+            let line = |flags| {
+                format!(
+                    "sample3,7,1,90,3,2,1,1,2,3,{raw},5,6,7,11,12,13,14,15,16,17,1,1,1,{flags},1,1,1"
+                )
+            };
+            assert_eq!(
+                parse_line(&line(FLAG_FRESH)),
+                Err(ParseError::InvalidFlags { channel: 3 })
+            );
+            for flags in [FLAG_FRESH | FLAG_SATURATED, FLAG_HELD | FLAG_SATURATED] {
+                let Frame::Sample(s) = parse_line(&line(flags)).unwrap() else {
+                    panic!("diagnostic sample expected")
+                };
+                assert_eq!(s.raw[3], Some(raw));
+                assert_ne!(s.flags[3], FLAG_FRESH);
+            }
+        }
     }
 
     #[test]
