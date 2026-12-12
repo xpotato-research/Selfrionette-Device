@@ -88,6 +88,8 @@ Rust の模擬入力を毎秒 20 / 40 / 80 標本で連続再生し、単発パ�
 次の前半は実機操作であり、上記の個体・許可を確認した後だけ使用する。後半はファイルのみ。
 ポートを開くと DTR が変わる。対応する管理版への `?3` 照会で ID が一致した後にだけ
 stream 開始・停止を行う。非対応でも別のコマンドへ切り替えない。tare や設定書込みは行わない。
+ただし新しい stream の開始は旧セッションの一時 tare を失効させる。再装着時には、
+前回の表示が有効でも無荷重を確かめて取り直す。
 
 ```text
 selfrionettectl quality-log --port PORT --id DEVICE --frames COUNT --out NEW_ABSOLUTE_DIR --yes-open

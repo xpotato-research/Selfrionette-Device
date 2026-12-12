@@ -802,6 +802,7 @@ pub struct LiveService {
     connection_epoch: u64,
     request_id: u32,
     session_id: u32,
+    first_start_pending: bool,
     streaming: bool,
     resume_after_tare: bool,
     last_sequence: Option<u32>,
@@ -880,6 +881,7 @@ impl LiveService {
             connection_epoch: 0,
             request_id: 0,
             session_id: 0,
+            first_start_pending: false,
             streaming: false,
             resume_after_tare: false,
             last_sequence: None,
@@ -1210,6 +1212,7 @@ impl LiveService {
         if self.session_id == 0 {
             self.session_id = random_session_id()?;
         }
+        self.first_start_pending = true;
         self.connection_epoch = self.connection_epoch.wrapping_add(1).max(1);
         self.info = Some(info);
         self.setup = None;
@@ -1232,6 +1235,7 @@ impl LiveService {
         }
         self.invalidate_session("disconnected; capture and session readiness invalidated");
         self.session_id = 0;
+        self.first_start_pending = false;
         self.info = None;
         self.setup = None;
         self.setup_evidence = None;
@@ -1320,6 +1324,13 @@ impl LiveService {
             return Err(ServiceError::Fatal(
                 "stream acknowledgement session mismatch".into(),
             ));
+        }
+        if self.first_start_pending {
+            // A new challenge revokes the previous volatile zero, but does
+            // not change its epoch. A same-challenge pause/resume does neither.
+            // Keep checking every sample against this exact expected state.
+            self.info.as_mut().unwrap().tare_valid = false;
+            self.first_start_pending = false;
         }
         self.streaming = true;
         self.stream_monitor.reset();
@@ -3052,6 +3063,11 @@ impl LiveService {
             ));
         }
         self.require_connected()?;
+        if self.first_start_pending {
+            return Err(ServiceError::Invalid(
+                "start the current stream session before requesting tare".into(),
+            ));
+        }
         let info = self.info.clone().unwrap();
         let was_streaming = self.streaming || self.resume_after_tare;
         if was_streaming && self.streaming {
@@ -4797,6 +4813,86 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&store).unwrap();
     }
 
+    fn untared_line() -> &'static str {
+        "sample3,1,1,10,1,1,0,100,101,102,103,104,105,106,?,?,?,?,?,?,?,1,1,1,1,1,1,1"
+    }
+
+    #[test]
+    fn fresh_challenge_revokes_previous_tare_only_on_first_start() {
+        let store = task_test_root();
+        let (transport, reads) = QueueTransport::new();
+        let writes = transport.writes.clone();
+        let mut service = LiveService::with_test_session(Box::new(transport), 1);
+        queue(&reads, info_line(1, 1, 1, 127, 0, 1));
+        assert!(
+            !service
+                .execute(Command::Connect, &store)
+                .unwrap()
+                .view
+                .ready
+        );
+        assert!(matches!(
+            service.execute(Command::Tare { confirmed: true }, &store),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert_eq!(writes.lock().unwrap().len(), 1, "no tare before challenge");
+        queue(&reads, "ok3,2,stream,1");
+        let start = service.execute(Command::StreamStart, &store).unwrap();
+        assert!(!start.view.info.unwrap().tare_valid && !start.view.ready);
+        queue(&reads, untared_line());
+        let tick = service.execute(Command::StreamTick, &store).unwrap();
+        assert!(!tick.view.ready && tick.view.output.is_none());
+        assert_eq!(tick.sample_events[0].sample.raw[0], Some(100));
+        assert_eq!(tick.sample_events[0].sample.oriented, [None; 7]);
+        queue(&reads, "ok3,3,stream,1");
+        queue(&reads, "ok3,4,tare,2");
+        queue(&reads, info_line(5, 1, 1, 127, 0, 2));
+        queue(&reads, "ok3,6,stream,1");
+        service
+            .execute(Command::Tare { confirmed: true }, &store)
+            .unwrap();
+        queue(&reads, "ok3,7,stream,1");
+        service.execute(Command::StreamStop, &store).unwrap();
+        queue(&reads, "ok3,8,stream,1");
+        let resumed = service.execute(Command::StreamStart, &store).unwrap();
+        assert!(resumed.view.info.unwrap().tare_valid);
+        let tared = sample_line(2, 100).replacen("sample3,1,2,20,1,", "sample3,1,2,20,2,", 1);
+        queue(&reads, tared);
+        service.execute(Command::StreamTick, &store).unwrap();
+        // Loss of the new tare in the same session is still a fault.
+        queue(
+            &reads,
+            untared_line().replacen("sample3,1,1,10,1,", "sample3,1,3,30,2,", 1),
+        );
+        assert!(matches!(
+            service.execute(Command::StreamTick, &store),
+            Err(ServiceError::Fatal(_))
+        ));
+    }
+
+    #[test]
+    fn new_challenge_does_not_accept_stale_validity_or_changed_epoch_or_generation() {
+        for invalid in [
+            sample_line(1, 100),
+            untared_line().replacen("10,1,1,0,", "10,2,1,0,", 1),
+            untared_line().replacen("10,1,1,0,", "10,1,2,0,", 1),
+        ] {
+            let store = task_test_root();
+            let (transport, reads) = QueueTransport::new();
+            let mut service = LiveService::with_test_session(Box::new(transport), 1);
+            queue(&reads, info_line(1, 1, 1, 127, 0, 1));
+            service.execute(Command::Connect, &store).unwrap();
+            queue(&reads, "ok3,2,stream,1");
+            service.execute(Command::StreamStart, &store).unwrap();
+            queue(&reads, invalid);
+            assert!(matches!(
+                service.execute(Command::StreamTick, &store),
+                Err(ServiceError::Fatal(_))
+            ));
+            assert!(!service.snapshot_view().ready);
+        }
+    }
+
     fn verified_live_service() -> (LiveService, SharedReads, PathBuf, u32, u32) {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -4811,7 +4907,7 @@ pub(crate) mod tests {
         service.execute(Command::Connect, &store).unwrap();
         queue(&reads, "ok3,2,stream,1");
         service.execute(Command::StreamStart, &store).unwrap();
-        queue(&reads, sample_line(1, 100));
+        queue(&reads, untared_line());
         service.execute(Command::StreamTick, &store).unwrap();
         service
             .execute(
