@@ -42,7 +42,7 @@ P0 現物測定 → 無負荷モック（形状・可動域） ─┐
 | 装置内設定を実際に変更した | 旧 tare は失効。装置の設定と settings generation を読戻し、再接続後も個体・設定の一致を確認して無荷重で再 tare する。host config revision はホスト側の対応表の版。v3 の `device_oriented_counts` には Firmware が極性を適用済みで、ホストは確認した並べ替えだけを行う。 |
 | **個人校正と毎sessionのneutral** | 旧個人 profile は互換性を再検証する。操作者・姿勢・握り・支持が変われば別 profile で校正する。装着姿勢で前腕を預け、意図的に入力していないときの session neutral を毎回取得する。neutral は永続化せず、再接続・reset・tare 後は取り直す。tare のみなら、互換性を確認した永続 span は再利用できる。 |
 
-物理的な無荷重で決めたゼロと、装着者が力を抜いたときの中立は別々に記録する。ベンチの既知荷重は試験の入力であり、count、無次元の `normalized_input`、N の変換を意味しない。N 表示には荷重経路・範囲を特定した別の基準荷重校正が要る。[必須の装置設定と必須の個人校正](../docs/architecture/required-setup-calibration.md)・[物理仕様の管理案（PR #32）](https://github.com/xpotato-research/Selfrionette-Device/blob/f243d787c275b2c77b3601bc3ba0a59c2ec46fae/hardware/specification.md)
+物理的な無荷重で決めたゼロと、装着者が力を抜いたときの中立は別々に記録する。ベンチの既知荷重は試験の入力であり、count、無次元の `normalized_input`、N の変換を意味しない。N 表示には荷重経路・範囲を特定した別の基準荷重校正が要る。[必須の装置設定と必須の個人校正](../docs/architecture/required-setup-calibration.md)・[物理仕様の管理案（PR #32）](https://github.com/xpotato-research/Selfrionette-Device/blob/e8994c661dcafc93554f90e32d6a3eb73c3c831c/hardware/specification.md)
 
 ## 装着パイロット　支持したまま方向を選べるか
 

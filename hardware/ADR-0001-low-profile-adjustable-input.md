@@ -39,4 +39,4 @@
 
 ## 適用範囲
 
-Device の `hardware/` で機構・基板・取付構成と装置設定への対応を管理する。実験課題・ロボットへの写像・実行は Sim、研究プロトコルと解析は研究側が管理する。別個体の右手の方向対応や [Sim の双腕搬送課題 #583](https://github.com/xpotato-research/Xpotato-Sim/issues/583) の左右役割から、この個体の向きは決められない。過去の設計例や通信チャネル数から実装センサ数も決めない。P0 の現物測定、無負荷モック、既知荷重ベンチを経てから装着を判断する。[責務境界](../docs/architecture/repository-boundaries.md)・[物理仕様の管理案（未マージの PR #32）](https://github.com/xpotato-research/Selfrionette-Device/blob/f243d787c275b2c77b3601bc3ba0a59c2ec46fae/hardware/specification.md)・[検証手順](ergonomics-verification.md)
+Device の `hardware/` で機構・基板・取付構成と装置設定への対応を管理する。実験課題・ロボットへの写像・実行は Sim、研究プロトコルと解析は研究側が管理する。別個体の右手の方向対応や [Sim の双腕搬送課題 #583](https://github.com/xpotato-research/Xpotato-Sim/issues/583) の左右役割から、この個体の向きは決められない。過去の設計例や通信チャネル数から実装センサ数も決めない。P0 の現物測定、無負荷モック、既知荷重ベンチを経てから装着を判断する。[責務境界](../docs/architecture/repository-boundaries.md)・[物理仕様の管理案（PR #32）](https://github.com/xpotato-research/Selfrionette-Device/blob/e8994c661dcafc93554f90e32d6a3eb73c3c831c/hardware/specification.md)・[検証手順](ergonomics-verification.md)
