@@ -67,7 +67,11 @@ fn record(
         if interrupted.load(Ordering::SeqCst) {
             return Err(CliError::Interrupted);
         }
-        execute(Command::StreamStart)?;
+        // Connect may have observed another session's still-valid tare.
+        let info = execute(Command::StreamStart)?
+            .view
+            .info
+            .ok_or_else(|| CliError::Failure("missing stream context".into()))?;
         let mut remaining = frames;
         let mut last = Instant::now();
         writeln!(times, "sequence,host_received_us,relative_backlog_ms").map_err(write_error)?;
@@ -168,6 +172,7 @@ mod tests {
     struct Fake {
         replies: VecDeque<String>,
         sent: Arc<Mutex<Vec<String>>>,
+        prior_tare: bool,
     }
     impl LineTransport for Fake {
         fn discard_input(&mut self) -> Result<(), TransportError> {
@@ -178,12 +183,12 @@ mod tests {
             let fields: Vec<_> = line.trim().split(',').collect();
             self.sent.lock().unwrap().push(line.to_owned());
             match fields[0] {
-                "?3"=>self.replies.push_back(format!("info3,{},0.2.0-preview.1,9994bbbc927bcd87ff33a312df6167c72da07a6b,sparkfun_promicro16,atmega32u4,16000000,{ID},1,1,127,0,0,0",fields[1])),
+                "?3"=>self.replies.push_back(format!("info3,{},0.2.0-preview.1,9994bbbc927bcd87ff33a312df6167c72da07a6b,sparkfun_promicro16,atmega32u4,16000000,{ID},1,1,127,0,7,{}",fields[1],u8::from(self.prior_tare))),
                 "stream3"=>{
                     self.replies.push_back(format!("ok3,{},stream,{}",fields[1],fields[2]));
                     if fields[3]=="1" {
                         for n in 1..=3{
-                            self.replies.push_back(format!("sample3,{},{n},{},0,1,0,-12,2,?,4,5,6,8388607,?,?,?,?,?,?,?,1,8,2,1,1,1,5",fields[2],n*20));
+                            self.replies.push_back(format!("sample3,{},{n},{},7,1,0,-12,2,?,4,5,6,8388607,?,?,?,?,?,?,?,1,8,2,1,1,1,5",fields[2],n*20));
                         }
                     }
                 }
@@ -227,6 +232,31 @@ mod tests {
                 && writes[2].ends_with(",0\n")
         );
     }
+    #[test]
+    fn reconnect_records_post_start_tare_state_without_issuing_tare() {
+        let fake = Fake {
+            prior_tare: true,
+            ..Fake::default()
+        };
+        let sent = fake.sent.clone();
+        let mut raw = vec![];
+        let receipt = record(
+            Box::new(fake),
+            ID.parse().unwrap(),
+            2,
+            &std::env::temp_dir(),
+            &AtomicBool::new(false),
+            &mut raw,
+            &mut vec![],
+        )
+        .unwrap();
+        let replay = crate::quality_replay::replay(raw.as_slice()).unwrap();
+        assert_eq!(receipt["device"]["tare_valid"], false);
+        assert_eq!(replay["tare_valid"], false);
+        assert_eq!(replay["tare_epoch"], 7);
+        assert_eq!(sent.lock().unwrap().len(), 3);
+    }
+
     #[test]
     fn wrong_identity_never_starts_and_incomplete_arguments_never_open() {
         let fake = Fake::default();

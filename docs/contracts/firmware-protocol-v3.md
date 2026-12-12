@@ -39,6 +39,11 @@ resumeであり、sequenceと成功済みtareを保持する。resume時はpause
 捨て、resume処理後に取得した読み取りだけをfreshとして出力する。tare中のsame-challenge
 resumeもtareをcancelしない。challenge変更は進行中tareをcancelし、成功済みtareも失効する。
 hostはboundedなtare pause/resumeで同じchallengeを使い、再接続時は新しいchallengeを使う。
+接続直後の情報照会で旧接続のtareが有効でも、現在の操作には使わない。最初の
+stream開始の応答がchallengeと一致した時点で、hostは世代とtare epochを変えずに
+`tare_valid=0`を期待する。品質記録もその時点の状態を記す。無荷重tareはこの開始後に
+明示確認して行う。同じchallengeの再開で有効性を消したり、sampleに合わせて
+期待世代・epoch・有効性を書き換えたりしない。
 reset後はv3送信offとなり再handshakeが必要。hostはconnection epochとsequence逆行/停止も監視する。
 v3送信中はvector送信を停止し、停止でv2へ戻る。sessionは永続identityではない。
 
