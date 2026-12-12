@@ -1,7 +1,7 @@
 ---
 status: canonical
 owner: firmware
-last_verified: 2026-10-19
+last_verified: 2026-12-12
 ---
 # 品質付き opt-in protocol 3
 
@@ -81,6 +81,8 @@ HX711の符号付き24-bit ADC（-8388608..8388607）、negation/tare/hold前。
 
 flagsはbitmask: fresh=1, timeout=2, saturated=4, held=8, rejected=16。
 signed 24-bit ADCの両endpoint `-8388608` / `8388607` はsaturated。
+端点なのに saturated がない矛盾は Rust 受信側でも `InvalidFlags` として拒否する。
+範囲内の大きな変化は fresh 単独でも起こり得る。値の差だけで配線不良や意図入力と断定しない。
 fresh単独だけを校正/通常処理へ渡す。saturated/rejectedのrawは診断用に保持し、
 前値保持をfreshと称さない。品質は取得状態であり計量学的な精度保証ではない。
 

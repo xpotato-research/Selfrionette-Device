@@ -55,7 +55,8 @@ const MAX_PROFILE_COUNT: usize = 128;
 const MAX_DEVICE_STORE_ENTRIES: usize = 512;
 const PROFILE_SCHEMA: u16 = 1;
 const SETUP_SCHEMA: u16 = 1;
-const VERIFICATION_POLICY_VERSION: &str = "captured-intent-direction-tolerance-coverage-v2";
+const PREVIOUS_POLICY: &str = "captured-intent-direction-tolerance-coverage-v2";
+const VERIFICATION_POLICY_VERSION: &str = "captured-intent-active-neutral-support-v3";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn random_session_id() -> Result<u32, ServiceError> {
@@ -313,6 +314,10 @@ pub struct LiveSample {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct NormalizedOutput {
+    /// Diagnostic-only pre-IIR estimate. Not part of the GUI or bridge output;
+    /// opt-in bench logs use it to distinguish new input from a filter tail.
+    #[serde(skip)]
+    pub estimated_axis_counts: [f64; 7],
     pub normalized: [Option<f64>; 7],
     pub command: [Option<f64>; 7],
     pub span_exceeded: [bool; 7],
@@ -1615,6 +1620,7 @@ impl LiveService {
                 match processor.process(context, &sample_for_core) {
                     Ok(out) => {
                         self.latest_output = Some(NormalizedOutput {
+                            estimated_axis_counts: out.estimated_axis_counts,
                             normalized: out.normalized,
                             command: out.command,
                             span_exceeded: out.span_exceeded,
@@ -1667,6 +1673,16 @@ impl LiveService {
         self.stream_monitor.elapsed_us(self.clock.now())
     }
 
+    /// For passive analysis only. No additional neutral or runtime authority.
+    pub fn intent_log_settings(&self) -> Option<([f64; 7], [f64; 7], u32)> {
+        let processor = self.processor.as_ref()?;
+        Some((
+            processor.activation_threshold_counts(),
+            processor.release_threshold_counts(),
+            self.fit_limits.as_ref()?.max_sample_gap_ms,
+        ))
+    }
+
     fn finish_capture(&mut self, store_root: &Path) -> Result<(), ServiceError> {
         let Some(active) = self.active_capture.as_ref().cloned() else {
             return Ok(());
@@ -1685,9 +1701,9 @@ impl LiveService {
             CapturePhase::SessionNeutral => {
                 if samples.is_empty() {
                     Err("session neutral capture empty")
-                } else if let Some(limits) = self.fit_limits.as_ref() {
-                    match stable_neutral(&samples, limits) {
-                        Ok(neutral) => {
+                } else if let Some(method) = self.heldout_method {
+                    match self.check_neutral_window(&samples, method) {
+                        Ok((neutral, _)) => {
                             self.session_neutral = Some(neutral);
                             Ok(())
                         }
@@ -1697,7 +1713,7 @@ impl LiveService {
                         }
                     }
                 } else {
-                    Err("fit limits are unavailable for session-neutral validation")
+                    Err("verified method is unavailable for session-neutral validation")
                 }
             }
             CapturePhase::TrialNeutral
@@ -2452,6 +2468,44 @@ impl LiveService {
         })
     }
 
+    /// Range/drift alone can pass even when a sample would activate an axis.
+    /// Reuse the selected method; never estimate intent from a stationary offset.
+    fn check_neutral_window(
+        &self,
+        samples: &[FirmwareVectorSample],
+        method: InputMethod,
+    ) -> Result<([f64; 7], InputProcessor), ServiceError> {
+        let (Some(fit), Some(limits), Some(settings), Some(info)) = (
+            &self.fit,
+            &self.fit_limits,
+            self.signal_settings,
+            &self.info,
+        ) else {
+            return Err(ServiceError::Invalid(
+                "neutral needs calibration and device context".into(),
+            ));
+        };
+        let current = self.current_context()?;
+        let context = Context {
+            source: self.context_source(info),
+            user: current.operator.operator,
+            posture: current.operator.posture,
+        };
+        let baseline = stable_neutral(samples, limits)?;
+        let mut processor =
+            InputProcessor::new_for_session(fit, context.clone(), &baseline, method, settings)?;
+        for sample in samples {
+            let frame = processor.process(&context, sample)?;
+            if let Some(axis) = frame.active.iter().position(|&active| active) {
+                return Err(ServiceError::Invalid(format!(
+                    "axis {axis} activated during neutral at {} ms",
+                    sample.timestamp_ms
+                )));
+            }
+        }
+        Ok((baseline, processor))
+    }
+
     fn verify_heldout(&mut self, method: InputMethod) -> Result<(), ServiceError> {
         self.processor = None;
         self.applied_context = None;
@@ -2472,9 +2526,6 @@ impl LiveService {
         let fit = self.fit.as_ref().ok_or_else(|| {
             ServiceError::Invalid("fit calibration before held-out verification".into())
         })?;
-        let settings = self
-            .signal_settings
-            .ok_or_else(|| ServiceError::Invalid("signal settings are unavailable".into()))?;
         let limits = self
             .fit_limits
             .as_ref()
@@ -2538,40 +2589,18 @@ impl LiveService {
             } else if active_intent.len() >= 2 {
                 combined_axes = true;
             }
-            let stable_baseline = match stable_neutral(neutral, limits) {
-                Ok(value) => value,
+            let mut processor = match self.check_neutral_window(neutral, method) {
+                Ok((_, value)) => value,
                 Err(error) => {
                     failures.push(format!(
-                        "{}: unstable held-out neutral: {error}",
-                        key.instruction
-                    ));
-                    continue;
-                }
-            };
-            let mut processor = match InputProcessor::new_for_session(
-                fit,
-                context.clone(),
-                &stable_baseline,
-                method,
-                settings,
-            ) {
-                Ok(value) => value,
-                Err(error) => {
-                    failures.push(format!(
-                        "{}: selected method is unavailable: {error}",
+                        "{}: held-out neutral or selected method: {error}",
                         key.instruction
                     ));
                     continue;
                 }
             };
             let mut phase_failed = None;
-            for sample in neutral {
-                if let Err(e) = processor.process(&context, sample) {
-                    phase_failed = Some(e.to_string());
-                    break;
-                }
-            }
-            if phase_failed.is_none() {
+            {
                 if let Err(error) = processor.begin_captured_window() {
                     phase_failed = Some(error.to_string());
                 } else {
@@ -3458,7 +3487,9 @@ impl LiveService {
             || !valid_profile_name(name)
             || !record.heldout_passed
             || record.heldout.is_empty()
-            || record.verification_policy_version != VERIFICATION_POLICY_VERSION
+            // A v2 recording can still be read. load_calibration always reruns
+            // the current held-out checks; neither stored pass grants runtime.
+            || !matches!(record.verification_policy_version.as_str(), VERIFICATION_POLICY_VERSION | PREVIOUS_POLICY)
             || !setup_proof_valid
         {
             return Err(ServiceError::Persistence(
@@ -3713,7 +3744,11 @@ fn command_matches_intent(
     }
     let allowed_leakage = direction_tolerance * intent_scale;
     (0..7).all(|axis| {
-        let value = command[axis].unwrap_or(0.0);
+        // Inactive channels are Some(0.0). None means an active, unsupported
+        // direction, including on a channel the user was NOT told to move.
+        let Some(value) = command[axis] else {
+            return false;
+        };
         if !value.is_finite() {
             return false;
         }
@@ -3777,9 +3812,9 @@ fn stable_neutral(
     limits: &FitLimits,
 ) -> Result<[f64; 7], ServiceError> {
     if samples.len() < 8 || samples.len() > MAX_CAPTURE_SAMPLES {
-        return Err(ServiceError::Invalid(
-            "neutral evidence must contain 8..=1024 samples".into(),
-        ));
+        return Err(ServiceError::Invalid(format!(
+            "neutral evidence must contain 8..={MAX_CAPTURE_SAMPLES} samples"
+        )));
     }
     if samples
         .iter()
@@ -5798,8 +5833,242 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn old_policy_evidence_needs_recheck_and_unknown_policy_is_rejected() {
+        let (mut service, _, store, _, _) = verified_live_service();
+        let name = service
+            .execute(
+                Command::SaveCalibration {
+                    profile_revision: 1,
+                    method: MethodDto::Diagonal,
+                    confirmed: true,
+                },
+                &store,
+            )
+            .unwrap()
+            .view
+            .saved_path
+            .unwrap();
+        let path = store
+            .join("srn-0123456789abcdef0123456789abcdef")
+            .join(&name);
+        let mut record = read_profile(&path).unwrap();
+        let cmd = || Command::LoadCalibration {
+            record_path: name.clone(),
+        };
+        for policy in [PREVIOUS_POLICY, "unknown-policy"] {
+            record.verification_policy_version = policy.into();
+            fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+            assert_eq!(
+                service.execute(cmd(), &store).is_ok(),
+                policy == PREVIOUS_POLICY
+            );
+            assert!(service.processor.is_none() && service.session_neutral.is_none());
+        }
+        record.verification_policy_version = PREVIOUS_POLICY.into();
+        record.heldout[0].neutral[3].values[0] += 1.;
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(service.execute(cmd(), &store).is_err());
+        assert!(!service.heldout_view.passed && service.processor.is_none());
+        fs::remove_dir_all(store).unwrap();
+    }
+
+    #[test]
+    fn continuous_chord_releases_one_axis_without_rezero() {
+        // Synthetic bench fixture, not the sensor identity or a physical fit.
+        // Each condition uses a newly confirmed session reference.
+        let (mut service, reads, store, mut seq, mut ms) = verified_live_service();
+        let name = service
+            .execute(
+                Command::SaveCalibration {
+                    profile_revision: 1,
+                    method: MethodDto::Diagonal,
+                    confirmed: true,
+                },
+                &store,
+            )
+            .unwrap()
+            .view
+            .saved_path
+            .unwrap();
+        service
+            .execute(Command::LoadCalibration { record_path: name }, &store)
+            .unwrap();
+        let trace = std::env::var_os("SRN_PRINT_TEST_EVIDENCE").is_some();
+        for hz in [20, 40, 80] {
+            for run in [1, 2] {
+                start_recovery_capture(&mut service, &reads, &store, CapturePhase::SessionNeutral);
+                queue_live_window(&reads, &mut seq, &mut ms, [100; 7], 2, 2);
+                service.execute(Command::CaptureTick, &store).unwrap();
+                let snap = service
+                    .execute(
+                        Command::ApplyCalibration {
+                            confirmed: true,
+                            method: MethodDto::Diagonal,
+                        },
+                        &store,
+                    )
+                    .unwrap()
+                    .view;
+                let (on, off, gap) = service.intent_log_settings().unwrap();
+                let frames = hz * 8 + 1;
+                if trace {
+                    let map = snap
+                        .setup
+                        .unwrap()
+                        .channels
+                        .each_ref()
+                        .map(|c| (c.wire, c.logical_axis));
+                    let meta = serde_json::json!({
+                        "schema":"srn-intent/v1","kind":"start","origin":"synthetic",
+                        "hardware_acceptance":false,"device":snap.info,
+                        "profile":snap.profile,"wire_to_axis":map,
+                        "on_counts":on,"off_counts":off,"max_gap_ms":gap,"frames":frames
+                    });
+                    println!("SRN {hz} {run} {meta}");
+                }
+                let t0 = ms + 50;
+                for n in 0..frames {
+                    let t = n * 1000 / hz;
+                    let mut d = [0; 7];
+                    // isolated false input; weak press (+persistent spill); chord;
+                    // retain A while B releases; opposite order; full release.
+                    (d[0], d[1]) = match t / 1000 {
+                        0 if n == hz / 2 && run == 2 => (0, 4),
+                        1 => (2 + (t - 1000) as i32 / 400, 1),
+                        2 => (4, 1),
+                        3 | 5 => (4, 6),
+                        4 => (4, 0),
+                        6 => (0, 6),
+                        _ => (0, 0),
+                    };
+                    seq += 1;
+                    ms = t0 + t;
+                    let sample = Sample {
+                        session: 1,
+                        sequence: seq,
+                        device_ms: ms,
+                        tare_epoch: 2,
+                        generation: 2,
+                        tare_valid: true,
+                        raw: std::array::from_fn(|i| {
+                            Some(1000 + if i == 0 { -d[i] } else { d[i] })
+                        }),
+                        oriented: d.map(|x| Some(100 + x)),
+                        flags: [FLAG_FRESH; 7],
+                    };
+                    service.accept_sample(sample, &store).unwrap();
+                    let mut ev = service.sample_events.pop().unwrap();
+                    let out = ev.output.unwrap();
+                    assert_eq!(out.estimated_axis_counts, d.map(f64::from));
+                    assert_eq!(out.active, d.map(|x| x != 0));
+                    assert_eq!(service.session_neutral, Some([100.; 7]));
+                    if trace {
+                        // Independent synthetic stream identifiers, not live authorizations.
+                        ev.sample.session = hz * 10 + run;
+                        let row = serde_json::json!({"kind":"sample","wire":ev.sample,
+                            "host_received_us":u64::from(t)*1000,"age_ms":0,
+                            "output":out,"estimated_axis_counts":out.estimated_axis_counts});
+                        println!("SRN {hz} {run} {row}");
+                    }
+                }
+                if trace {
+                    let end = serde_json::json!({"kind":"end","frames":frames});
+                    println!("SRN {hz} {run} {end}");
+                }
+            }
+        }
+        fs::remove_dir_all(store).unwrap();
+    }
+
+    #[test]
+    fn session_rejects_late_neutral_pulse_and_only_logs_after_explicit_rearm() {
+        let (mut service, reads, store, mut seq, mut ms) = verified_live_service();
+        start_recovery_capture(&mut service, &reads, &store, CapturePhase::SessionNeutral);
+        for n in 0..8 {
+            let mut sample = runtime_sample(&mut seq, &mut ms, true);
+            if n == 3 {
+                sample = sample.replacen(",100,100,100", ",101,100,100", 1);
+            }
+            queue(&reads, sample);
+        }
+        let rejected = service
+            .execute(Command::CaptureTick, &store)
+            .unwrap()
+            .view
+            .capture
+            .unwrap();
+        assert!(!rejected.completed && rejected.reason.unwrap().contains("activated"));
+        assert!(service.session_neutral.is_none() && service.intent_log_settings().is_none());
+        assert!(service.heldout_view.passed);
+        start_recovery_capture(&mut service, &reads, &store, CapturePhase::SessionNeutral);
+        queue_live_window(&reads, &mut seq, &mut ms, [100; 7], 2, 2);
+        service.execute(Command::CaptureTick, &store).unwrap();
+        assert!(service.intent_log_settings().is_none());
+        service
+            .execute(
+                Command::ApplyCalibration {
+                    confirmed: true,
+                    method: MethodDto::Diagonal,
+                },
+                &store,
+            )
+            .unwrap();
+        let (on, off, gap) = service.intent_log_settings().unwrap();
+        assert!(on[0] > off[0] && gap > 0);
+        queue(&reads, runtime_sample(&mut seq, &mut ms, true));
+        let out = service
+            .execute(Command::StreamTick, &store)
+            .unwrap()
+            .sample_events
+            .remove(0)
+            .output
+            .unwrap();
+        assert_eq!(out.estimated_axis_counts, [0.; 7]);
+        assert!(
+            serde_json::to_value(&out)
+                .unwrap()
+                .get("estimated_axis_counts")
+                .is_none()
+        );
+        queue(&reads, runtime_sample(&mut seq, &mut ms, false));
+        service.execute(Command::StreamTick, &store).unwrap();
+        assert!(service.intent_log_settings().is_none());
+        fs::remove_dir_all(store).unwrap();
+    }
+
+    #[test]
+    fn heldout_rejects_neutral_activation_after_first_and_unmeasured_leakage() {
+        let (mut service, _, store, _, _) = verified_live_service();
+        let original = service.heldout.clone();
+        let key = HeldOutKey {
+            axis: 0,
+            instruction: "axis0-full".into(),
+        };
+        for phase in ["neutral", "ramp", "hold"] {
+            service.heldout.clone_from(&original);
+            let parts = service.heldout.get_mut(&key).unwrap();
+            match phase {
+                // A one-count excursion passes the fixture's range/drift checks
+                // but crosses its 0.6-count activation threshold.
+                "neutral" => parts.neutral.as_mut().unwrap()[3].values[1] += 1.0,
+                "ramp" => parts.ramp.as_mut().unwrap()[3].values[1] -= 2.0,
+                _ => parts.hold.as_mut().unwrap()[3].values[1] -= 2.0,
+            }
+            assert!(
+                service.verify_heldout(InputMethod::Diagonal).is_err(),
+                "{phase}"
+            );
+            assert!(!service.heldout_view.passed && service.processor.is_none());
+            assert!(service.session_neutral.is_none() && service.heldout_method.is_none());
+        }
+        service.heldout = original;
+        service.verify_heldout(InputMethod::Diagonal).unwrap();
+        std::fs::remove_dir_all(store).unwrap();
+    }
+
+    #[test]
     fn weak_and_coupled_heldout_intent_is_explicit() {
-        let mut output = [None; 7];
+        let mut output = [Some(0.0); 7];
         output[0] = Some(0.25);
         output[2] = Some(-0.5);
         let mut intent = [0.0; 7];
@@ -5810,6 +6079,9 @@ pub(crate) mod tests {
         output[1] = Some(0.06);
         assert!(!command_matches_intent(&output, &intent, 0.1, true));
         output[1] = None;
+        assert!(!command_matches_intent(&output, &intent, 0.1, true));
+        assert!(!command_matches_intent(&output, &intent, 0.1, false));
+        output[1] = Some(0.0);
         output[2] = Some(0.5);
         assert!(!command_matches_intent(&output, &intent, 0.1, true));
     }

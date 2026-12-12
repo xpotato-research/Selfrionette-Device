@@ -63,6 +63,20 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - name: Replay intent and firmware quality fixtures without opening ports
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 -B -m unittest discover -s tools/intent
+          SRN_PRINT_TEST_EVIDENCE=1 cargo +stable test --locked -p selfrionette-serial --lib continuous_chord_releases -- --nocapture > "$RUNNER_TEMP/intent-synthetic.log"
+          python3 -B tools/intent/smoke.py "$RUNNER_TEMP/intent-synthetic.log" > "$RUNNER_TEMP/intent-report.json"
+          cargo +stable build --locked -p selfrionettectl
+          node tools/test-firmware-quality-stream.mjs --emit-cpp "$RUNNER_TEMP/quality-stream-under-test.inc"
+          for rate in 20 40 80; do
+            g++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-function -I"$RUNNER_TEMP" \
+              -DSELFRIONETTE_QUALITY_STREAM_RATE_HZ="$rate" \
+              firmware/tests/quality_stream.cpp -o "$RUNNER_TEMP/quality-stream-$rate"
+          done
+          python3 -B tools/intent/quality_smoke.py target/debug/selfrionettectl "$RUNNER_TEMP"/quality-stream-{20,40,80} > "$RUNNER_TEMP/quality-report.json"
       - name: Validate bridge preparation without opening ports
         env:
           PYTHONDONTWRITEBYTECODE: '1'

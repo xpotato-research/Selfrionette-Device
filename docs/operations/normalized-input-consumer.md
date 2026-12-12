@@ -1,7 +1,7 @@
 ---
 status: canonical
 owner: host
-last_verified: 2026-10-19
+last_verified: 2026-12-12
 ---
 # Managerを終了して正規化入力を利用する
 
@@ -31,6 +31,9 @@ tareとneutralの二つのuser-ready操作を自身のUIで分離する。
 stdoutはJSON Lines。device identity、Firmware/source、sequence、device time、tare epoch、settings generation、
 取得品質flags、clamp前の正規化入力、範囲制限後のcommand、欠測、span超過と未測定方向を持つ。
 countはNではなく、正規化入力は無次元。出力はrobot commandの許可ではない。
+
+独立した試験記録のための `--intent-log` を指定すると、通常の JSON Lines の代わりに
+[意図入力の診断形式](intent-assay.md)を出力する。通常の consumer や、制御への入力には渡さない。
 
 ## Rust consumer
 
